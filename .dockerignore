@@ -1,0 +1,13 @@
+# Never copy these into Docker images
+**/node_modules
+**/.next
+**/__pycache__
+**/*.pyc
+**/.venv
+**/dist
+**/build
+**/.env
+**/.env.local
+**/coverage
+**/.pytest_cache
+**/*.log

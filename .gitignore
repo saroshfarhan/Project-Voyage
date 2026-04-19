@@ -1,0 +1,69 @@
+# Python virtualenvs — never commit these
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+*.egg
+.claude
+/instructions
+# uv
+.uv/
+uv.lock
+
+# Environment variables — NEVER commit real secrets
+.env
+.env.local
+.env.*.local
+
+# Database
+*.db
+*.sqlite3
+
+# ML artifacts — large files go to MLflow/DVC, not git
+backend/ml/models/*.pkl
+backend/ml/models/*.onnx
+backend/ml/models/*.joblib
+mlruns/
+mlartifacts/
+
+# Node / frontend
+node_modules/
+.next/
+out/
+.vercel/
+frontend/.env
+frontend/.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Terraform state — use remote backend, never commit
+*.tfstate
+*.tfstate.backup
+.terraform/
+*.tfvars
+!*.tfvars.example
+
+# Docker
+.docker/
+
+# Coverage
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Logs
+*.log
+logs/
