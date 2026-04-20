@@ -21,13 +21,13 @@ Data we pull:
 All records are normalised into the geopolitical_events schema and
 published to the `osint_events` Kafka topic for the OSINT consumer.
 """
+import base64
 import json
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 import structlog
-from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.core.config import get_settings
 from ingestion.base import BaseIngestionWorker
@@ -36,8 +36,23 @@ logger = structlog.get_logger()
 settings = get_settings()
 
 HAPI_BASE = "https://hapi.humdata.org"
-APP_ID = "project-voyage"       # identifies our app in HAPI logs, no auth needed
 PAGE_SIZE = 10_000               # HAPI max page size
+
+
+def _build_app_identifier() -> str:
+    """
+    Build the HAPI app_identifier query parameter.
+
+    HAPI requires base64("app_name:email") — a plain string returns
+    {"error": "Invalid app identifier"} with a 403.
+
+    Falls back to a bare app name if no email is configured (will still
+    return 403 from HAPI, but allows the worker to start cleanly).
+    """
+    app  = settings.hapi_app_name or "project-voyage"
+    email = settings.hapi_email
+    raw = f"{app}:{email}" if email else app
+    return base64.b64encode(raw.encode()).decode()
 
 # Event severity mapping (0–1 scale for risk scoring in Phase 2)
 _SEVERITY = {
@@ -68,12 +83,25 @@ class HAPIWorker(BaseIngestionWorker):
     poll_interval_seconds = 6 * 3600.0  # 6 hours
 
     async def fetch(self) -> list[dict[str, Any]]:
-        """Fetch from all HAPI endpoints and return normalised records."""
+        """
+        Fetch from all HAPI endpoints and return normalised records.
+
+        Each endpoint is fetched independently — a failure on one (e.g. the
+        conflict-event API returning 5xx) does not prevent the others from
+        loading. Errors are logged at WARNING level; the cron schedule will
+        retry on the next 6-hour tick.
+        """
         records: list[dict[str, Any]] = []
-        async with httpx.AsyncClient(timeout=60, base_url=HAPI_BASE) as client:
-            records.extend(await self._fetch_conflict_events(client))
-            records.extend(await self._fetch_food_security(client))
-            records.extend(await self._fetch_idps(client))
+        async with httpx.AsyncClient(timeout=30, base_url=HAPI_BASE) as client:
+            for fetcher, name in (
+                (self._fetch_conflict_events, "conflict_events"),
+                (self._fetch_food_security,   "food_security"),
+                (self._fetch_idps,            "idps"),
+            ):
+                try:
+                    records.extend(await fetcher(client))
+                except Exception as exc:
+                    logger.warning("hapi.fetch_error", endpoint=name, error=str(exc))
         logger.info("hapi.fetched", total=len(records))
         return records
 
@@ -92,7 +120,6 @@ class HAPIWorker(BaseIngestionWorker):
 
     # ── Private fetch helpers ─────────────────────────────────────────────────
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=5, max=30))
     async def _fetch_conflict_events(
         self, client: httpx.AsyncClient
     ) -> list[dict[str, Any]]:
@@ -100,7 +127,7 @@ class HAPIWorker(BaseIngestionWorker):
         resp = await client.get(
             "/api/v1/coordination-context/conflict-event",
             params={
-                "app_identifier": APP_ID,
+                "app_identifier": _build_app_identifier(),
                 "output_format": "json",
                 "limit": PAGE_SIZE,
             },
@@ -142,7 +169,6 @@ class HAPIWorker(BaseIngestionWorker):
         logger.debug("hapi.conflict_events", count=len(results))
         return results
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=5, max=30))
     async def _fetch_food_security(
         self, client: httpx.AsyncClient
     ) -> list[dict[str, Any]]:
@@ -155,7 +181,7 @@ class HAPIWorker(BaseIngestionWorker):
         resp = await client.get(
             "/api/v1/food/food-security",
             params={
-                "app_identifier": APP_ID,
+                "app_identifier": _build_app_identifier(),
                 "output_format": "json",
                 "limit": PAGE_SIZE,
                 "ipc_phase_code": "3:OR:ipc_phase_code=4:OR:ipc_phase_code=5",
@@ -200,19 +226,20 @@ class HAPIWorker(BaseIngestionWorker):
         logger.debug("hapi.food_security", count=len(results))
         return results
 
-    @retry(stop=stop_after_attempt(3), wait=wait_exponential(min=5, max=30))
     async def _fetch_idps(
         self, client: httpx.AsyncClient
     ) -> list[dict[str, Any]]:
         """
-        Internally displaced persons (IDPs) data.
+        Refugees & displaced persons data (UNHCR via HAPI).
 
         Mass displacement = active humanitarian corridor = high cargo demand.
+        Endpoint changed from /population-social/idps → /affected-people/refugees
+        in the current HAPI API version.
         """
         resp = await client.get(
-            "/api/v1/population-social/idps",
+            "/api/v1/affected-people/refugees",
             params={
-                "app_identifier": APP_ID,
+                "app_identifier": _build_app_identifier(),
                 "output_format": "json",
                 "limit": PAGE_SIZE,
             },
@@ -220,35 +247,52 @@ class HAPIWorker(BaseIngestionWorker):
         resp.raise_for_status()
         data = resp.json().get("data", [])
 
+        # The refugees endpoint is demographic (no lat/lon per record).
+        # Aggregate total refugee population per country and map to a known
+        # representative coordinate so the risk model can use the signal.
+        # Country centroids (lat, lon) for the highest-displacement nations.
+        _CENTROIDS: dict[str, tuple[float, float]] = {
+            "AFG": (33.93, 67.71), "SYR": (34.80, 38.99), "UKR": (49.00, 31.00),
+            "VEN": (6.42, -66.59), "SSD": (7.86, 29.69), "MMR": (17.08, 96.97),
+            "SOM": (5.15, 46.20), "COD": (-4.03, 21.76), "SDN": (15.55, 32.53),
+            "ETH": (9.15, 40.49), "NGA": (9.08, 8.67),  "YEM": (15.55, 48.52),
+            "IRQ": (33.22, 43.68), "CAF": (6.61, 20.94), "HTI": (18.97, -72.29),
+        }
+
         now = datetime.now(timezone.utc).isoformat()
-        results = []
+        # Aggregate population per country code
+        by_country: dict[str, dict] = {}
         for item in data:
-            lat = item.get("latitude")
-            lon = item.get("longitude")
-            if lat is None or lon is None:
+            code = item.get("location_code", "")
+            if code not in _CENTROIDS:
                 continue
+            count = item.get("population", 0) or 0
+            if code not in by_country:
+                by_country[code] = {
+                    "name": item.get("location_name", code),
+                    "population": 0,
+                    "period_end": item.get("reference_period_end"),
+                }
+            by_country[code]["population"] += count
 
-            idp_count = item.get("individuals", 0) or 0
-            # Scale severity by displacement size: >1M = max severity
-            severity = min(1.0, idp_count / 1_000_000)
-
+        results = []
+        for code, agg in by_country.items():
+            lat, lon = _CENTROIDS[code]
+            pop = agg["population"]
+            severity = min(1.0, pop / 1_000_000)   # 1M+ refugees → max severity
             results.append({
                 "timestamp": now,
                 "event_type": "displacement",
                 "source": "hapi",
-                "title": f"Displacement Crisis — {item.get('location_name', '')}",
-                "description": (
-                    f"IDPs: {idp_count:,} | "
-                    f"Admin1: {item.get('admin1_name', '')} | "
-                    f"Reference: {item.get('reference_period_start', '')[:10]}"
-                ),
-                "latitude": float(lat),
-                "longitude": float(lon),
-                "country": item.get("location_name"),
+                "title": f"Refugee Crisis — {agg['name']}",
+                "description": f"Refugees: {pop:,} | Country: {agg['name']}",
+                "latitude": lat,
+                "longitude": lon,
+                "country": agg["name"],
                 "severity": severity,
-                "radius_km": 200.0,   # displacement affects a wide area
+                "radius_km": 300.0,
                 "url": None,
-                "expires_at": item.get("reference_period_end"),
+                "expires_at": agg["period_end"],
             })
-        logger.debug("hapi.idps", count=len(results))
+        logger.debug("hapi.refugees", count=len(results))
         return results

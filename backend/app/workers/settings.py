@@ -20,6 +20,8 @@ The cron jobs only PUBLISH to Redpanda.
 Writing to TimescaleDB is handled by the Kafka consumers running alongside
 the ARQ worker in the same process (see workers/main.py).
 """
+import asyncio
+
 from arq.connections import RedisSettings
 from arq.cron import cron
 
@@ -27,10 +29,41 @@ from app.core.config import get_settings
 
 _settings = get_settings()
 
-# Nothing here — all schedules are declared inline in cron_jobs below.
-
 
 # ── Lifecycle hooks ───────────────────────────────────────────────────────────
+
+async def _eager_fetch(ctx: dict) -> None:
+    """
+    Run every ingest job once immediately on worker startup.
+
+    This ensures the UI always has fresh data from the moment the app boots,
+    regardless of where we are in the cron schedule (e.g. flights are only
+    fetched hourly — without this, a fresh deploy could show empty panels for
+    up to 59 minutes).
+
+    Errors are logged per-source and never propagate — one failing API should
+    not prevent the others from loading.
+    """
+    log = ctx["logger"]
+    log.info("worker.eager_fetch.starting")
+
+    # Run all sources concurrently; capture exceptions so one failure
+    # doesn't cancel the rest.
+    results = await asyncio.gather(
+        ingest_flights(ctx),
+        ingest_weather(ctx),
+        ingest_osint(ctx),
+        ingest_hapi(ctx),
+        return_exceptions=True,
+    )
+
+    names = ("flights", "weather", "osint", "hapi")
+    for name, result in zip(names, results):
+        if isinstance(result, Exception):
+            log.warning("worker.eager_fetch.failed", source=name, error=str(result))
+        else:
+            log.info("worker.eager_fetch.done", source=name, result=result)
+
 
 async def startup(ctx: dict) -> None:
     import structlog
@@ -38,6 +71,10 @@ async def startup(ctx: dict) -> None:
     setup_logging(debug=_settings.debug)
     ctx["logger"] = structlog.get_logger()
     ctx["logger"].info("worker.startup")
+
+    # Fire-and-forget: populate all data sources immediately so the UI is
+    # never empty after a fresh deploy or worker restart.
+    asyncio.create_task(_eager_fetch(ctx))
 
 
 async def shutdown(ctx: dict) -> None:

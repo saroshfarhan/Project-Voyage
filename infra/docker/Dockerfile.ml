@@ -14,7 +14,8 @@ COPY backend/pyproject.toml .
 COPY backend/uv.lock* .
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
-RUN uv sync --no-dev
+# Install core deps + the 'ml' optional group (mlflow, scikit-learn, xgboost…)
+RUN uv sync --no-dev --extra ml
 
 # Copy source (overridden at runtime by the volume mount in dev)
 COPY backend/ .

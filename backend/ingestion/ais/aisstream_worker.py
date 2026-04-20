@@ -57,7 +57,12 @@ SHIPPING_LANE_BOXES = [
 
 BATCH_SIZE = 100         # flush to Kafka after this many messages
 FLUSH_INTERVAL = 10.0    # also flush every N seconds even if batch isn't full
-RECONNECT_DELAY = 5.0    # seconds to wait before reconnecting after disconnect
+
+# Reconnect backoff — AISstream free tier: ~10 connection requests/min.
+# Starting at 15 s keeps us safely under that limit even in rapid crash loops.
+_RECONNECT_BASE = 15.0   # seconds before first retry
+_RECONNECT_MAX  = 300.0  # cap at 5 minutes
+_STABLE_AFTER   = 60.0   # reset backoff if connection survived this long
 
 # NavigationalStatus code → human-readable string
 _NAV_STATUS = {
@@ -83,17 +88,35 @@ class AISStreamWorker:
     source_name = "aisstream"
 
     async def run(self) -> None:
-        """Outer reconnect loop — runs forever, reconnects on any disconnect."""
+        """
+        Outer reconnect loop — runs forever, reconnects with exponential backoff.
+
+        Backoff resets to the base delay whenever a connection stays healthy for
+        at least _STABLE_AFTER seconds, so a brief outage doesn't leave us
+        waiting 5 minutes once the feed recovers.
+        """
         logger.info("aisstream.starting")
+        delay = _RECONNECT_BASE
         while True:
+            connected_at = asyncio.get_event_loop().time()
             try:
                 await self._connect_and_stream()
             except asyncio.CancelledError:
                 logger.info("aisstream.cancelled")
                 raise
             except Exception as exc:
-                logger.warning("aisstream.disconnected", error=str(exc))
-                await asyncio.sleep(RECONNECT_DELAY)
+                elapsed = asyncio.get_event_loop().time() - connected_at
+                if elapsed >= _STABLE_AFTER:
+                    # Connection was healthy — reset backoff
+                    delay = _RECONNECT_BASE
+                logger.warning(
+                    "aisstream.disconnected",
+                    error=str(exc),
+                    reconnect_in=delay,
+                )
+                await asyncio.sleep(delay)
+                # Double the delay for the next failure, capped at max
+                delay = min(delay * 2, _RECONNECT_MAX)
 
     async def _connect_and_stream(self) -> None:
         if not settings.aisstream_api_key:

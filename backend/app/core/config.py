@@ -33,9 +33,12 @@ class Settings(BaseSettings):
     # External API keys
     aisstream_api_key: str = ""   # https://aisstream.io — free, no hardware required
     newsapi_key: str = ""
-    # HAPI (UN OCHA Humanitarian API) needs no key — just an app identifier
-    # Removed ACLED credentials: HAPI provides equivalent conflict event data
-    # via /coordination-context/conflict-event without requiring registration
+
+    # HAPI (UN OCHA Humanitarian API) — no API key required, but the
+    # app_identifier query param must be base64("app_name:email").
+    # Set both fields in .env so the worker can encode them at runtime.
+    hapi_app_name: str = "project-voyage"
+    hapi_email: str = ""   # set to your email in .env
 
     # ML service
     ml_service_url: str = "http://localhost:8001"

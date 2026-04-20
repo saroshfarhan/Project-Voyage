@@ -209,6 +209,8 @@ services:
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8000
       NEXT_PUBLIC_WS_URL: ws://localhost:8000
+      # Must match API_KEY in ../../.env — read by the browser bundle
+      NEXT_PUBLIC_API_KEY: ${API_KEY:-changeme-generate-a-real-key}
     ports:
       - "3000:3000"
     volumes:
