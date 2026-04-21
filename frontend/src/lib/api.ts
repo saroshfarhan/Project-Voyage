@@ -15,6 +15,7 @@ import type {
   RouteRiskResponse,
   RouteETAResponse,
 } from "@/types";
+import type { RoutePlanRequest, RoutePlanResponse } from "@/types/route";
 import { API_URL } from "./constants";
 
 // ── Backend envelope types (match actual JSON shapes) ─────────────────────────
@@ -80,7 +81,17 @@ export const healthApi = {
     request<DataFreshnessResponse>("/api/v1/health/freshness"),
 };
 
-// ── Routes ────────────────────────────────────────────────────────────────
+// ── Route Planner ─────────────────────────────────────────────────────────
+
+export const routeApi = {
+  plan: (body: RoutePlanRequest) =>
+    request<RoutePlanResponse>("/api/v1/routes/plan", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+};
+
+// ── Routes (risk/ETA — ML microservice) ──────────────────────────────────────
 
 export const routesApi = {
   getRisk: (params: {

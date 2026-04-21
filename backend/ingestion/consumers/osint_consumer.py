@@ -50,7 +50,7 @@ async def _consume_loop() -> None:
         bootstrap_servers=settings.kafka_bootstrap_servers,
         group_id=CONSUMER_GROUP,
         value_deserializer=lambda b: json.loads(b.decode("utf-8")),
-        auto_offset_reset="latest",
+        auto_offset_reset="earliest",
         enable_auto_commit=False,
         max_poll_records=BATCH_SIZE,
     )
@@ -109,11 +109,28 @@ async def _flush(batch: list[dict]) -> int:
 
 
 async def _insert_events(db, batch: list[dict]) -> int:
+    from datetime import datetime, timezone
     from sqlalchemy import text
+
+    def _parse_dt(val) -> "datetime | None":
+        """Coerce ISO string or epoch-ms to datetime; pass through datetime unchanged."""
+        if val is None:
+            return None
+        if isinstance(val, datetime):
+            return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+        if isinstance(val, (int, float)):
+            return datetime.fromtimestamp(val / 1000, tz=timezone.utc)
+        if isinstance(val, str):
+            try:
+                dt = datetime.fromisoformat(val)
+                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                return None
+        return None
 
     rows = [
         {
-            "timestamp": r.get("timestamp"),
+            "timestamp": _parse_dt(r.get("timestamp")),
             "event_type": r.get("event_type", "unknown")[:100],
             "source": r.get("source", "unknown")[:50],
             "title": (r.get("title") or "")[:500],
@@ -124,7 +141,7 @@ async def _insert_events(db, batch: list[dict]) -> int:
             "severity": r.get("severity"),
             "radius_km": r.get("radius_km"),
             "url": (r.get("url") or "")[:1000] or None,
-            "expires_at": r.get("expires_at"),
+            "expires_at": _parse_dt(r.get("expires_at")),
         }
         for r in batch
         if r.get("timestamp") and r.get("title")  # skip malformed records

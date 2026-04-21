@@ -183,3 +183,125 @@ class TestRouteETAEndpoint:
 
         assert resp.status_code == 200
         assert resp.json()["estimated_hours"] is None
+
+
+# ── POST /plan endpoint ───────────────────────────────────────────────────────
+
+_PLAN_PAYLOAD = {
+    "origin": "Shanghai",
+    "destination": "Rotterdam",
+    "priority": "high",
+    "cargo_weight_tons": 10.0,
+}
+
+_PLAN_RESPONSE = {
+    "origin": "Shanghai",
+    "destination": "Rotterdam",
+    "origin_coords": [121.47, 31.23],
+    "destination_coords": [4.47, 51.92],
+    "routes": [
+        {
+            "id": "air_express",
+            "label": "Air Express",
+            "mode": "air",
+            "colour": "#c026d3",
+            "waypoints": [[121.47, 31.23], [121.81, 31.14], [8.57, 50.03], [4.47, 51.92]],
+            "distance_km": 9200,
+            "eta_days": 1.0,
+            "cost_usd": 18000,
+            "risk_score": 0.02,
+            "risk_level": "low",
+            "risk_factors": [{"type": "nominal",
+                              "description": "No significant threats",
+                              "severity": 0.0}],
+            "carriers": [{"name": "DHL Express", "price_usd": 20700,
+                          "transit_days": 1.0, "notes": "IATA CEIV Pharma certified"}],
+            "via": ["Hub-to-Hub Air Corridor"],
+        },
+    ],
+    "generated_at": "2026-04-20T12:00:00+00:00",
+    "data_sources": ["usgs", "gdelt"],
+}
+
+
+class TestRoutePlanEndpoint:
+    def test_requires_api_key(self, client):
+        resp = client.post("/api/v1/routes/plan", json=_PLAN_PAYLOAD)
+        assert resp.status_code == 401
+
+    def test_returns_200_with_mocked_planner(self, client):
+        """
+        plan_routes is imported locally inside the handler, so patch the
+        source module attribute — Python re-evaluates the import on each call
+        but resolves against the (now-patched) module object.
+        """
+        from unittest.mock import patch, AsyncMock
+        from app.schemas.route_plan import (
+            RoutePlanResponse, PlannedRoute, RouteMode, RouteRiskFactor, CarrierQuote,
+        )
+        fake_route = PlannedRoute(
+            id="air_express", label="Air Express", mode=RouteMode.air,
+            colour="#c026d3",
+            waypoints=[[121.47, 31.23], [4.47, 51.92]],
+            distance_km=9200, eta_days=1.0, cost_usd=18000,
+            risk_score=0.02, risk_level="low",
+            risk_factors=[RouteRiskFactor(type="nominal",
+                                          description="No threats", severity=0.0)],
+            carriers=[CarrierQuote(name="DHL Express", price_usd=20700,
+                                   transit_days=1.0, notes=None)],
+            via=["Hub-to-Hub"],
+        )
+        fake_response = RoutePlanResponse(
+            origin="Shanghai", destination="Rotterdam",
+            origin_coords=[121.47, 31.23],
+            destination_coords=[4.47, 51.92],
+            routes=[fake_route],
+            generated_at="2026-04-20T12:00:00+00:00",
+            data_sources=["gdelt"],
+        )
+        mock_plan = AsyncMock(return_value=fake_response)
+        with patch("app.services.route_planner.plan_routes", mock_plan):
+            resp = client.post(
+                "/api/v1/routes/plan",
+                json=_PLAN_PAYLOAD,
+                headers=HEADERS,
+            )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["origin"] == "Shanghai"
+        assert len(body["routes"]) >= 1
+
+    def test_rejects_missing_origin(self, client):
+        payload = {**_PLAN_PAYLOAD}
+        del payload["origin"]
+        resp = client.post("/api/v1/routes/plan", json=payload, headers=HEADERS)
+        assert resp.status_code == 422
+
+    def test_rejects_missing_destination(self, client):
+        payload = {**_PLAN_PAYLOAD}
+        del payload["destination"]
+        resp = client.post("/api/v1/routes/plan", json=payload, headers=HEADERS)
+        assert resp.status_code == 422
+
+    def test_rejects_invalid_priority(self, client):
+        payload = {**_PLAN_PAYLOAD, "priority": "ultra"}
+        resp = client.post("/api/v1/routes/plan", json=payload, headers=HEADERS)
+        assert resp.status_code == 422
+
+    def test_rejects_negative_weight(self, client):
+        payload = {**_PLAN_PAYLOAD, "cargo_weight_tons": -5.0}
+        resp = client.post("/api/v1/routes/plan", json=payload, headers=HEADERS)
+        assert resp.status_code == 422
+
+    def test_accepts_all_priority_values(self, client):
+        from unittest.mock import patch, AsyncMock
+        mock_plan = AsyncMock(return_value=_PLAN_RESPONSE)
+        for priority in ("high", "medium", "low"):
+            with patch("app.services.route_planner.plan_routes", mock_plan):
+                resp = client.post(
+                    "/api/v1/routes/plan",
+                    json={**_PLAN_PAYLOAD, "priority": priority},
+                    headers=HEADERS,
+                )
+            # 422 would mean schema rejection — that's a test failure
+            assert resp.status_code != 422, f"priority={priority!r} rejected by schema"

@@ -54,10 +54,12 @@ async def _eager_fetch(ctx: dict) -> None:
         ingest_weather(ctx),
         ingest_osint(ctx),
         ingest_hapi(ctx),
+        ingest_usgs(ctx),
+        ingest_disasters(ctx),
         return_exceptions=True,
     )
 
-    names = ("flights", "weather", "osint", "hapi")
+    names = ("flights", "weather", "osint", "hapi", "usgs", "eonet")
     for name, result in zip(names, results):
         if isinstance(result, Exception):
             log.warning("worker.eager_fetch.failed", source=name, error=str(result))
@@ -133,10 +135,34 @@ async def ingest_hapi(ctx: dict) -> str:
     return f"osint.hapi: {len(records)} records published"
 
 
+async def ingest_usgs(ctx: dict) -> str:
+    """Fetch USGS earthquake events (M4.5+, past 7 days) → publish to Redpanda."""
+    from ingestion.osint.usgs_worker import USGSWorker
+    from app.core.redis import record_fetch
+    worker = USGSWorker()
+    records = await worker.fetch()
+    await worker.publish(records)
+    if records:
+        await record_fetch("usgs")
+    return f"osint.usgs: {len(records)} records published"
+
+
+async def ingest_disasters(ctx: dict) -> str:
+    """Fetch NASA EONET natural disaster events (cyclones, floods, etc.) → publish to Redpanda."""
+    from ingestion.osint.eonet_worker import EONETWorker
+    from app.core.redis import record_fetch
+    worker = EONETWorker()
+    records = await worker.fetch()
+    await worker.publish(records)
+    if records:
+        await record_fetch("eonet")
+    return f"osint.eonet: {len(records)} records published"
+
+
 # ── ARQ WorkerSettings ────────────────────────────────────────────────────────
 
 class WorkerSettings:
-    functions = [ingest_flights, ingest_weather, ingest_osint, ingest_hapi]
+    functions = [ingest_flights, ingest_weather, ingest_osint, ingest_hapi, ingest_usgs, ingest_disasters]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(_settings.redis_url)
@@ -149,5 +175,7 @@ class WorkerSettings:
         cron(ingest_flights, minute={0}),                   # top of every hour (24/day)
         cron(ingest_weather, minute={30}),                  # :30 past every hour (24/day)
         cron(ingest_osint,   minute={0, 15, 30, 45}),      # every 15 minutes
-        cron(ingest_hapi,    hour={0, 6, 12, 18}, minute={0}),  # every 6 hours
+        cron(ingest_hapi,      hour={0, 6, 12, 18}, minute={0}),   # every 6 hours
+        cron(ingest_usgs,      hour={0, 6, 12, 18}, minute={20}),  # every 6 hours (staggered)
+        cron(ingest_disasters, hour={0, 6, 12, 18}, minute={40}),  # every 6 hours (staggered)
     ]

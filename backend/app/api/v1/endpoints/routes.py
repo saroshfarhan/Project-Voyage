@@ -1,10 +1,13 @@
 """
 Route intelligence endpoints.
 
+POST /api/v1/routes/plan
+  Full route planning: generates 3 candidate routes between any two ports /
+  cities, scored against live geopolitical events, weather, and natural
+  disaster data. Returns waypoints, ETAs, costs, and carrier quotes.
+
 GET /api/v1/routes/risk
   Proxies to the ML microservice for real-time route risk scoring.
-  Falls back to a graceful degraded response if the ML service is
-  unavailable (so the main API never 500s because of an ML outage).
 
 GET /api/v1/routes/eta
   Proxies to the ML microservice for voyage ETA estimation.
@@ -16,13 +19,45 @@ from typing import Any
 import httpx
 import structlog
 from fastapi import APIRouter, Depends, Query, HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.database import get_db
 from app.core.security import verify_api_key
+from app.schemas.route_plan import RoutePlanRequest, RoutePlanResponse
 
 logger = structlog.get_logger()
 router = APIRouter()
 settings = get_settings()
+
+
+# ── Route Planner ─────────────────────────────────────────────────────────────
+
+@router.post("/plan", response_model=RoutePlanResponse, dependencies=[Depends(verify_api_key)])
+async def plan_route(
+    body: RoutePlanRequest,
+    db: AsyncSession = Depends(get_db),
+) -> RoutePlanResponse:
+    """
+    Generate 3 candidate routes between origin and destination.
+
+    Scores each route against live geopolitical events (HAPI, GDELT, USGS),
+    weather data, and natural disasters. Returns waypoints for map rendering,
+    ETAs, cost estimates, and carrier quotes.
+
+    Priority levels:
+    - **high** (pharma/medicine): Air express + safest sea + standard sea
+    - **medium/low**: Safest sea + fastest sea + cheapest sea
+    """
+    from app.services.route_planner import plan_routes
+    try:
+        result = await plan_routes(body, db)
+        logger.info("routes.plan", origin=body.origin, dest=body.destination,
+                    priority=body.priority, routes=len(result.routes))
+        return result
+    except Exception as exc:
+        logger.error("routes.plan.error", error=str(exc))
+        raise HTTPException(status_code=500, detail=f"Route planning failed: {exc}")
 
 # Shared httpx client — reused across requests (connection pooling)
 _ML_CLIENT: httpx.AsyncClient | None = None

@@ -2,12 +2,13 @@
 
 import { useMemo, useCallback } from "react";
 import DeckGL from "@deck.gl/react";
-import { ScatterplotLayer } from "@deck.gl/layers";
+import { ScatterplotLayer, PathLayer } from "@deck.gl/layers";
 import BaseMap from "react-map-gl/maplibre";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import { useMapStore } from "@/stores/mapStore";
 import { useLiveStore } from "@/stores/liveStore";
+import { useRouteStore } from "@/stores/routeStore";
 import { useVessels } from "@/hooks/useVessels";
 import { useFlights } from "@/hooks/useFlights";
 import {
@@ -32,6 +33,8 @@ export function VoyageMap() {
 
   const { vesselPositions: liveVessels, flightPositions: liveFlights } =
     useLiveStore();
+
+  const { planResult, activeRouteId } = useRouteStore();
 
   const { data: restVessels = [] } = useVessels();
   const { data: restFlights = [] } = useFlights(500, airborneOnly);
@@ -81,8 +84,61 @@ export function VoyageMap() {
   const selectedMmsi =
     selected?.kind === "vessel" ? selected.data.mmsi : null;
 
+  // ── Hex colour → [r,g,b] ────────────────────────────────────────────────────
+  function hexRgb(hex: string): [number, number, number] {
+    const h = hex.replace("#", "");
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+    ];
+  }
+
   const layers = useMemo(
     () => [
+      // ── Planned route paths ──────────────────────────────────────────────
+      ...(planResult?.routes ?? []).map((route) => {
+        const [r, g, b] = hexRgb(route.colour);
+        const isActive  = route.id === activeRouteId;
+        return new PathLayer({
+          id:   `route-${route.id}`,
+          data: [route],
+          getPath:  (d) => (d as typeof route).waypoints,
+          getColor: () => [r, g, b, isActive ? 230 : 80] as [number, number, number, number],
+          getWidth: isActive ? 5 : 2,
+          widthMinPixels: isActive ? 3 : 1.5,
+          widthMaxPixels: isActive ? 7 : 4,
+          pickable: false,
+          jointRounded: true,
+          capRounded: true,
+          // Dash pattern for non-active routes
+          getDashArray: isActive ? [0, 0] : [8, 4],
+          dashJustified: true,
+          extensions: [],
+          updateTriggers: { getColor: activeRouteId, getWidth: activeRouteId },
+        });
+      }),
+
+      // ── Origin / destination markers ────────────────────────────────────
+      ...(planResult ? [
+        new ScatterplotLayer({
+          id: "route-endpoints",
+          data: [
+            { pos: planResult.origin_coords,      colour: [34, 197, 94]  as [number,number,number] },  // green
+            { pos: planResult.destination_coords, colour: [239, 68, 68]  as [number,number,number] },  // red
+          ],
+          getPosition: (d) => (d as { pos: [number, number] }).pos,
+          getFillColor: (d) => (d as { colour: [number,number,number] }).colour,
+          getRadius: 14,
+          radiusMinPixels: 6,
+          radiusMaxPixels: 16,
+          pickable: false,
+          stroked: true,
+          getLineColor: [255, 255, 255, 180],
+          lineWidthMinPixels: 2,
+        }),
+      ] : []),
+
       showVessels &&
         new ScatterplotLayer<VesselPosition>({
           id: "vessels",
@@ -123,7 +179,8 @@ export function VoyageMap() {
           },
         }),
     ].filter(Boolean),
-    [vessels, flights, showVessels, showFlights, selectedMmsi, setSelected]
+    [vessels, flights, showVessels, showFlights, selectedMmsi, setSelected,
+     planResult, activeRouteId]
   );
 
   const handleMapClick = useCallback(

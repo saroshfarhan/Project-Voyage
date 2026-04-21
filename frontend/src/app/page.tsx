@@ -9,6 +9,7 @@ import { VoyageMap } from "@/components/map/VoyageMap";
 import { VesselPanel } from "@/components/panels/VesselPanel";
 import { FlightPanel } from "@/components/panels/FlightPanel";
 import { RiskPanel } from "@/components/panels/RiskPanel";
+import { RoutePlannerPanel } from "@/components/panels/RoutePlannerPanel";
 
 // ── Sidebar tab definitions ───────────────────────────────────────────────────
 
@@ -92,11 +93,18 @@ export default function DashboardPage() {
           {/* Panel content — fills remaining sidebar height */}
           <div className="flex-1 overflow-hidden" role="tabpanel">
             {activeTab === "routes" && (
-              /*
-               * RiskPanel contains a form + expanding results; wrap in a
-               * scrollable container so content can grow past sidebar height.
-               */
-              <div className="h-full overflow-y-auto p-3">
+              <div className="h-full overflow-y-auto p-3 space-y-3">
+                {/* Route Planner — core feature */}
+                <RoutePlannerPanel />
+                {/* Divider */}
+                <div className="flex items-center gap-2">
+                  <div className="h-px flex-1 bg-surface-600" />
+                  <span className="font-mono text-[8px] uppercase tracking-widest text-slate-700">
+                    Risk Intel
+                  </span>
+                  <div className="h-px flex-1 bg-surface-600" />
+                </div>
+                {/* Legacy risk/ETA panel */}
                 <RiskPanel />
               </div>
             )}
